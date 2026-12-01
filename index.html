@@ -500,6 +500,12 @@ input[type=range]{flex:2;accent-color:var(--accent)}
 
   <div class="panel" id="panel-alerts">
     <div class="card">
+      <div class="card-title">Telegram</div>
+      <div class="form-row"><div class="form-label">Telegram Chat ID</div><input class="form-input" type="text" id="telegramChatId" placeholder="e.g. 123456789" inputmode="numeric" oninput="schedSave()"></div>
+      <div class="tog-row"><div><div class="tog-label">Send alerts to Telegram</div><div class="tog-sub">Instant, and works even if email is blocked</div></div><label class="toggle"><input type="checkbox" id="togTelegram" checked onchange="schedSave()"><div class="tog-slider"></div></label></div>
+      <button class="wide-btn wb-outline" onclick="testTelegram()">SEND TEST TELEGRAM ↗</button>
+    </div>
+    <div class="card">
       <div class="card-title">Email & SMS</div>
       <div class="form-row"><div class="form-label">Primary Email</div><input class="form-input" type="email" id="emailPrimary" placeholder="you@example.com" oninput="schedSave()"></div>
       <div class="form-row"><div class="form-label">CC Email</div><input class="form-input" type="email" id="emailCC" placeholder="colleague@example.com" oninput="schedSave()"></div>
@@ -507,7 +513,7 @@ input[type=range]{flex:2;accent-color:var(--accent)}
     </div>
     <div class="card">
       <div class="card-title">Automatic Alerts</div>
-      <div class="tog-row"><div><div class="tog-label">Email me automatically</div><div class="tog-sub">The server checks every few minutes — works with this page closed</div></div><label class="toggle"><input type="checkbox" id="togAuto" checked onchange="schedSave();setTimeout(loadAlertStatus,2200)"><div class="tog-slider"></div></label></div>
+      <div class="tog-row"><div><div class="tog-label">Send me alerts automatically</div><div class="tog-sub">The server checks every few minutes — works with this page closed</div></div><label class="toggle"><input type="checkbox" id="togAuto" checked onchange="schedSave();setTimeout(loadAlertStatus,2200)"><div class="tog-slider"></div></label></div>
       <div class="auto-status" id="autoStatus">Checking status…</div>
       <button class="wide-btn wb-outline" onclick="checkAlertsNow()">CHECK ALERTS NOW ↗</button>
     </div>
@@ -903,6 +909,8 @@ async function loadSettings() {
     if(d.email) document.getElementById('emailPrimary').value=d.email;
     if(d.emailCC) document.getElementById('emailCC').value=d.emailCC;
     if(d.phone) document.getElementById('smsPhone').value=d.phone;
+    if(d.telegramChatId) document.getElementById('telegramChatId').value=d.telegramChatId;
+    if(d.telegramOn!==undefined) document.getElementById('togTelegram').checked=d.telegramOn;
     if(d.tog1!==undefined) document.getElementById('tog1').checked=d.tog1;
     if(d.tog2!==undefined) document.getElementById('tog2').checked=d.tog2;
     if(d.tog3!==undefined) document.getElementById('tog3').checked=d.tog3;
@@ -922,6 +930,8 @@ async function saveSettings() {
         email:document.getElementById('emailPrimary').value,
         emailCC:document.getElementById('emailCC').value,
         phone:document.getElementById('smsPhone').value,
+        telegramChatId:document.getElementById('telegramChatId').value.trim(),
+        telegramOn:document.getElementById('togTelegram').checked,
         tog1:document.getElementById('tog1').checked,
         tog2:document.getElementById('tog2').checked,
         tog3:document.getElementById('tog3').checked,
@@ -1849,9 +1859,22 @@ async function testEmail() {
     const r=await fetch(`${BACKEND}/api/alert`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:email,subject:'CrashBuy Pro — Test',symbol:'TEST',price:'0.00',score:0,threshold:'N/A'})});
     const d=await r.json();
     if(d.sent){b.textContent=`✔ Test email sent to ${email}!`;b.className='alert-banner show ab-ok';addLog('email',`📧 Test → ${email}`);}
-    else{b.textContent='⚠ Backend error — check SMTP vars on Render.';b.className='alert-banner show ab-warn';}
+    else{b.textContent='⚠ Email failed: '+String(d.detail||d.error||'check SMTP vars on Render').slice(0,160)+' — try Telegram instead.';b.className='alert-banner show ab-warn';}
   }catch{b.textContent='⚠ Backend unreachable.';b.className='alert-banner show ab-warn';}
   setTimeout(()=>b.classList.remove('show'),5000);
+}
+async function testTelegram() {
+  const chatId=document.getElementById('telegramChatId').value.trim();
+  const b=document.getElementById('alertBanner');
+  if(!chatId){b.textContent='⚠ Enter your Telegram chat ID first.';b.className='alert-banner show ab-warn';setTimeout(()=>b.classList.remove('show'),3000);return;}
+  b.textContent='Sending…'; b.className='alert-banner show ab-warn';
+  try{
+    const r=await fetch(`${BACKEND}/api/telegram/test`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chatId})});
+    const d=await r.json();
+    if(d.sent){b.textContent='✔ Test message sent — check Telegram!';b.className='alert-banner show ab-ok';addLog('email','✈ Telegram test sent');saveSettings();}
+    else{b.textContent='⚠ '+String(d.detail||d.error||'Telegram failed').slice(0,180);b.className='alert-banner show ab-warn';}
+  }catch{b.textContent='⚠ Backend unreachable.';b.className='alert-banner show ab-warn';}
+  setTimeout(()=>b.classList.remove('show'),7000);
 }
 async function testSMS() {
   const phone=document.getElementById('smsPhone').value;
@@ -1874,11 +1897,14 @@ async function loadAlertStatus() {
     const ago=s.lastRun?Math.max(0,Math.round((Date.now()-new Date(s.lastRun))/60000)):null;
     const lines=[];
     if(!s.enabled) lines.push('<span class="warn">Automatic alerts are OFF.</span>');
-    if(!s.emailSet) lines.push('<span class="warn">No email saved — enter your Primary Email above.</span>');
+    const emailReady=s.emailSet&&s.smtpConfigured, tgReady=s.telegramConfigured&&s.telegramSet;
+    if(!emailReady&&!tgReady) lines.push('<span class="warn">No alert channel is ready — set up Telegram (recommended) or email.</span>');
+    if(!s.telegramConfigured) lines.push('<span class="warn">Telegram: add TELEGRAM_BOT_TOKEN in Render &gt; Environment.</span>');
+    else if(!s.telegramSet) lines.push('<span class="warn">Telegram: enter your Chat ID above.</span>');
     if(!s.smtpConfigured) lines.push('<span class="warn">Server email (SMTP) is not configured on Render.</span>');
     lines.push(s.lastRun?`Last check <b>${ago<1?'just now':ago+' min ago'}</b> · every <b>${s.intervalMin} min</b> · <b>${s.sentTotal}</b> alert${s.sentTotal===1?'':'s'} sent`
                         :`Waiting for the first server check (runs every <b>${s.intervalMin} min</b>).`);
-    if(s.lastResult&&s.lastResult.primed) lines.push('Baseline recorded — you\'ll be emailed when something <b>new</b> crosses a level.');
+    if(s.lastResult&&s.lastResult.primed) lines.push('Baseline recorded — you\'ll be alerted when something <b>new</b> crosses a level.');
     if(s.lastResult&&s.lastResult.notes&&s.lastResult.notes.length) lines.push('<span class="warn">'+esc(s.lastResult.notes[0])+'</span>');
     if(s.recent&&s.recent.length) lines.push('Latest: <b>'+esc(s.recent[0].sym)+'</b> '+esc(s.recent[0].text));
     box.innerHTML=lines.join('<br>');
@@ -1892,7 +1918,7 @@ async function checkAlertsNow() {
     const r=await fetch(`${BACKEND}/api/alerts/check`,{method:'POST'}); const d=await r.json();
     if(d.skipped){ b.textContent='⚠ '+d.skipped; b.className='alert-banner show ab-warn'; }
     else if(d.error){ b.textContent='⚠ '+d.error; b.className='alert-banner show ab-warn'; }
-    else if(d.emailSent){ b.textContent=`✔ ${d.events} alert${d.events===1?'':'s'} emailed`; b.className='alert-banner show ab-ok'; addLog('email',`📧 ${d.events} automatic alert(s) emailed`); }
+    else if(d.emailSent||d.telegramSent){ const via=[d.telegramSent&&'Telegram',d.emailSent&&'email'].filter(Boolean).join(' + '); b.textContent=`✔ ${d.events} alert${d.events===1?'':'s'} sent via ${via}`+((d.notes&&d.notes.length)?` (${d.notes[0]})`:''); b.className='alert-banner show ab-ok'; addLog('email',`📧 ${d.events} automatic alert(s) sent via ${via}`); }
     else if(d.notes&&d.notes.length){ b.textContent='ℹ '+d.notes[0]; b.className='alert-banner show ab-ok'; }
     else { b.textContent=`✔ Checked ${d.checked} symbols — nothing new to alert`; b.className='alert-banner show ab-ok'; }
   } catch { b.textContent='⚠ Backend unreachable.'; b.className='alert-banner show ab-warn'; }
